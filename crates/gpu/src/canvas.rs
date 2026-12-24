@@ -190,7 +190,6 @@ fn high_end_paced_work() -> u64 {
 /// Performance profile for high-end GPUs (Immortalis-G720, Adreno 750+ on Vulkan).
 /// Current values are experimental; select based on measured pen latency on the target device.
 /// Upstream defaults remain for all other GPUs.
-#[allow(dead_code)] // wired for device A/B measurement; not yet selected at runtime
 pub(crate) struct HighEndProfile {
     pub work: u64,
     pub paced: u64,
@@ -202,6 +201,7 @@ impl HighEndProfile {
     }
     /// Brief profiles for device A/B measurement: A 80M/5M, B 96M/6M, C 128M/8M
     /// (internal work units). Default stays C until tablet measurements say otherwise.
+    #[allow(dead_code)] // A/B profiles for device measurement; not yet selected at runtime
     pub fn experimental(which: u8) -> Self {
         match which {
             0 => Self { work: 80 << 20, paced: 5 << 20 },
@@ -5403,6 +5403,9 @@ pub struct Canvas {
     /// Each piece waited for on the GPU before the one after the next is sent, and pieces of no
     /// more than [`PACED_WORK`] (see [`Canvas::pace`]); and the longest one took since last asked.
     paced: bool,
+    /// Whether this canvas was created on a high-end GPU (see [`is_high_end_gpu`]),
+    /// stored so pacing changes keep the high-end work limits.
+    high_end: bool,
     paced_longest: std::time::Duration,
     /// A paced canvas's piece sent and not yet waited for, and when it was sent; and whether each
     /// is waited for at once instead (as before: for tests comparing the two).
@@ -6018,6 +6021,7 @@ impl Canvas {
         let (uniform_buffer, uniform_bind) = uniforms(device, &pipelines.uniform_layout, uniform_slots);
         let stamp_capacity = STAMPS_MADE;
         let stamp_buffer = stamp_buffer(device, stamp_capacity);
+        let high_end = is_high_end_gpu(&gpu.adapter.get_info());
         let canvas = Canvas {
             id: NEXT_CANVAS.fetch_add(1, Ordering::Relaxed),
             width,
@@ -6152,7 +6156,7 @@ impl Canvas {
             uniform_slots,
             stamp_buffer,
             stamp_capacity,
-            work_at_once: if is_high_end_gpu(&gpu.adapter.get_info()) { high_end_work() } else { WORK_AT_ONCE },
+            work_at_once: if high_end { HighEndProfile::current().work } else { WORK_AT_ONCE },
             strokes_at_once: STROKES_AT_ONCE,
             stamps_at_once: STAMPS_AT_ONCE,
             pieces_sent: 0,
@@ -6164,6 +6168,7 @@ impl Canvas {
             lists_held_most: 0,
             selection_sent: 0,
             paced: false,
+            high_end,
             paced_longest: std::time::Duration::ZERO,
             paced_in_flight: None,
             paced_holding: false,
@@ -9201,7 +9206,13 @@ impl Canvas {
     /// stroke sent in pieces; the pieces, and so what they lay, are the same each time.
     pub fn pace(&mut self, on: bool) {
         self.paced = on;
-        self.work_at_once = if on { PACED_WORK } else { WORK_AT_ONCE };
+        let profile = HighEndProfile::current();
+        self.work_at_once = match (on, self.high_end) {
+            (true, true) => profile.paced,
+            (true, false) => PACED_WORK,
+            (false, true) => profile.work,
+            (false, false) => WORK_AT_ONCE,
+        };
     }
 
     /// A paced canvas's pieces each waited for as soon as it is sent (`on`), as they were before
