@@ -1834,8 +1834,12 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         val memory = android.app.ActivityManager.MemoryInfo()
         app.getSystemService(android.app.ActivityManager::class.java)?.getMemoryInfo(memory)
         if (memory.totalMem > 0) {
+            // S10 Ultra: 12 GB tablets report ~11 GiB totalMem (hardware-reserved excluded).
+            val highRam = memory.totalMem >= 11L * 1024 * 1024 * 1024
+            val base = if (memory.availMem > 0) memory.availMem else memory.totalMem
+            val resident = (base / if (highRam) 3 else 4).coerceAtLeast(512L * 1024 * 1024)
             io.github.artcraftandroid.procraft.core.setLayerBudget((memory.totalMem / 2).toULong())
-            io.github.artcraftandroid.procraft.core.setResidentBudget((memory.totalMem / 4).toULong())
+            io.github.artcraftandroid.procraft.core.setResidentBudget(resident.toULong())
         }
     }
 

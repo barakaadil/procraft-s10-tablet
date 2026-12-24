@@ -151,6 +151,107 @@ struct OverlayUniform {
 /// a fair margin even at a hundredth of its speed. Much less costs more than it saves: a tiled
 /// GPU can read and write the whole stroke for each piece.
 const WORK_AT_ONCE: u64 = 64 << 20;
+
+/// Higher work batch for high-end tiled GPUs that can safely take more than the base limit.
+/// Currently: ARM Immortalis-G720 (Galaxy Tab S10 Ultra) and high-end Adreno (750+), Vulkan only.
+/// The base WORK_AT_ONCE was set with a large margin; well-cooled high-end devices can handle more.
+fn high_end_work() -> u64 {
+    WORK_AT_ONCE * 2
+}
+
+/// Returns true when the adapter is a high-end GPU we have tuned for larger batches.
+/// Immortalis-G720 (Tab S10 Ultra) and Adreno 750+ are currently recognized.
+fn is_high_end_gpu(info: &wgpu::AdapterInfo) -> bool {
+    is_high_end_named(&info.name, info.backend == wgpu::Backend::Vulkan)
+}
+
+/// Pure classification, split out so regression tests need no GPU adapter.
+fn is_high_end_named(adapter_name: &str, vulkan: bool) -> bool {
+    let name = adapter_name.to_ascii_lowercase();
+    // Immortalis-G720 / Mali-G720 (Galaxy Tab S10 Ultra, Dimensity 9300+)
+    if vulkan && (name.contains("immortalis") || (name.contains("mali") && name.contains("g720"))) {
+        return true;
+    }
+    // High-end Adreno only (explicit models; avoid matching Adreno 618 etc.)
+    if vulkan && name.contains("adreno") {
+        let high_end = ["750", "760", "830", "840"];
+        if high_end.iter().any(|m| name.contains(m)) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Higher paced work limit for high-end GPUs (less conservative piece cutting).
+fn high_end_paced_work() -> u64 {
+    WORK_AT_ONCE / 8
+}
+
+/// Performance profile for high-end GPUs (Immortalis-G720, Adreno 750+ on Vulkan).
+/// Current values are experimental; select based on measured pen latency on the target device.
+/// Upstream defaults remain for all other GPUs.
+pub(crate) struct HighEndProfile {
+    pub work: u64,
+    pub paced: u64,
+}
+
+impl HighEndProfile {
+    pub fn current() -> Self {
+        Self { work: high_end_work(), paced: high_end_paced_work() }
+    }
+    /// Brief profiles for device A/B measurement: A 80M/5M, B 96M/6M, C 128M/8M
+    /// (internal work units). Default stays C until tablet measurements say otherwise.
+    pub fn experimental(which: u8) -> Self {
+        match which {
+            0 => Self { work: 80 << 20, paced: 5 << 20 },
+            1 => Self { work: 96 << 20, paced: 6 << 20 },
+            _ => Self { work: 128 << 20, paced: 8 << 20 },
+        }
+    }
+}
+
+#[cfg(test)]
+mod high_end_gpu_tests {
+    use super::*;
+
+    #[test]
+    fn immortalis_g720_vulkan_is_high_end() {
+        assert!(is_high_end_named("Mali-G720-Immortalis MC12", true));
+        assert!(is_high_end_named("ARM Immortalis-G720", true));
+    }
+
+    #[test]
+    fn g720_on_gl_stays_conservative() {
+        assert!(!is_high_end_named("Mali-G720-Immortalis MC12", false));
+    }
+
+    #[test]
+    fn adreno_only_explicit_models() {
+        for m in ["Adreno (TM) 750", "Adreno 760", "Adreno 830", "Adreno 840"] {
+            assert!(is_high_end_named(m, true), "{m}");
+        }
+        for m in ["Adreno (TM) 618", "Adreno 730", "Adreno 740"] {
+            assert!(!is_high_end_named(m, true), "{m}");
+        }
+        assert!(!is_high_end_named("Adreno (TM) 750", false));
+    }
+
+    #[test]
+    fn other_gpus_stay_upstream() {
+        for m in ["Mali-G52", "Mali-G710", "PowerVR Rogue GE8320", "Xclipse 940"] {
+            assert!(!is_high_end_named(m, true), "{m}");
+        }
+    }
+
+    #[test]
+    fn experimental_profiles_match_brief() {
+        assert_eq!((HighEndProfile::experimental(0).work, HighEndProfile::experimental(0).paced), (80 << 20, 5 << 20));
+        assert_eq!((HighEndProfile::experimental(1).work, HighEndProfile::experimental(1).paced), (96 << 20, 6 << 20));
+        assert_eq!((HighEndProfile::experimental(2).work, HighEndProfile::experimental(2).paced), (128 << 20, 8 << 20));
+        assert_eq!(HighEndProfile::current().work, WORK_AT_ONCE * 2);
+    }
+}
+
 /// The most of an open stroke's stamps kept as laid (see [`Canvas::replace_stamps`]): past it, a
 /// stroke redrawn is laid whole. A stamp is about 140 bytes.
 const LAID_KEPT_MOST: usize = 1 << 17;
@@ -6050,7 +6151,7 @@ impl Canvas {
             uniform_slots,
             stamp_buffer,
             stamp_capacity,
-            work_at_once: WORK_AT_ONCE,
+            work_at_once: if is_high_end_gpu(&gpu.adapter.get_info()) { high_end_work() } else { WORK_AT_ONCE },
             strokes_at_once: STROKES_AT_ONCE,
             stamps_at_once: STAMPS_AT_ONCE,
             pieces_sent: 0,
