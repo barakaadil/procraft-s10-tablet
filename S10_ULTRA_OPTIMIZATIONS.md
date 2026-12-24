@@ -20,11 +20,12 @@
 - `is_high_end_gpu()` detects Immortalis-G720 and high-end Adreno.
 - On those GPUs, `work_at_once` is doubled (64 MB → 128 MB).
 - Paced limit is also raised (`WORK_AT_ONCE / 8` instead of `/16`).
+- `PROCRAFT_GPU_PROFILE=a|b|c` selects the brief's A/B/C profiles (80/5, 96/6, 128/8) for on-device measurement; unset means C. The chosen limits are logged (`a high-end GPU: work …M a piece, paced …M`) so a shared log confirms the path.
 - Lower-end devices keep original limits.
 
 ### Release profile (`Cargo.toml`)
 - `codegen-units = 1` (better optimization)
-- `strip = true` (smaller binaries)
+- No `strip = true`: it strips the UniFFI metadata `uniffiBindgen` reads from `libprocraft_core.so` and breaks the Android build (found in CI, 2026-12-24)
 - `lto = "thin"` (unchanged)
 - **No** `panic = "abort"`
 

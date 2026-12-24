@@ -190,18 +190,30 @@ fn high_end_paced_work() -> u64 {
 /// Performance profile for high-end GPUs (Immortalis-G720, Adreno 750+ on Vulkan).
 /// Current values are experimental; select based on measured pen latency on the target device.
 /// Upstream defaults remain for all other GPUs.
+#[derive(Clone, Copy)]
 pub(crate) struct HighEndProfile {
     pub work: u64,
     pub paced: u64,
 }
 
 impl HighEndProfile {
+    /// The profile in use: `PROCRAFT_GPU_PROFILE` (`a`/`b`/`c`, for measuring the brief's
+    /// A/B/C profiles on the tablet) or C, the current doubled limits, when it is unset
+    /// or unreadable. Read once, so every canvas in a run measures the same profile.
     pub fn current() -> Self {
-        Self { work: high_end_work(), paced: high_end_paced_work() }
+        static CURRENT: std::sync::OnceLock<HighEndProfile> = std::sync::OnceLock::new();
+        *CURRENT.get_or_init(|| Self::for_asked(std::env::var("PROCRAFT_GPU_PROFILE").ok().as_deref()))
+    }
+    fn for_asked(asked: Option<&str>) -> Self {
+        match asked.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+            Some("a" | "0") => Self::experimental(0),
+            Some("b" | "1") => Self::experimental(1),
+            Some("c" | "2") => Self::experimental(2),
+            _ => Self { work: high_end_work(), paced: high_end_paced_work() },
+        }
     }
     /// Brief profiles for device A/B measurement: A 80M/5M, B 96M/6M, C 128M/8M
     /// (internal work units). Default stays C until tablet measurements say otherwise.
-    #[allow(dead_code)] // A/B profiles for device measurement; not yet selected at runtime
     pub fn experimental(which: u8) -> Self {
         match which {
             0 => Self { work: 80 << 20, paced: 5 << 20 },
@@ -250,6 +262,15 @@ mod high_end_gpu_tests {
         assert_eq!((HighEndProfile::experimental(1).work, HighEndProfile::experimental(1).paced), (96 << 20, 6 << 20));
         assert_eq!((HighEndProfile::experimental(2).work, HighEndProfile::experimental(2).paced), (128 << 20, 8 << 20));
         assert_eq!(HighEndProfile::current().work, WORK_AT_ONCE * 2);
+    }
+
+    #[test]
+    fn asked_profile_selects_brief_profiles() {
+        assert_eq!(HighEndProfile::for_asked(Some("a")).work, 80 << 20);
+        assert_eq!(HighEndProfile::for_asked(Some(" B ")).paced, 6 << 20);
+        assert_eq!(HighEndProfile::for_asked(Some("c")).work, 128 << 20);
+        assert_eq!(HighEndProfile::for_asked(None).work, WORK_AT_ONCE * 2);
+        assert_eq!(HighEndProfile::for_asked(Some("ultra")).work, WORK_AT_ONCE * 2);
     }
 }
 
@@ -6022,6 +6043,14 @@ impl Canvas {
         let stamp_capacity = STAMPS_MADE;
         let stamp_buffer = stamp_buffer(device, stamp_capacity);
         let high_end = is_high_end_gpu(&gpu.adapter.get_info());
+        if high_end {
+            let profile = HighEndProfile::current();
+            log::info!(
+                "a high-end GPU: work {}M a piece, paced {}M (PROCRAFT_GPU_PROFILE a/b/c to measure)",
+                profile.work >> 20,
+                profile.paced >> 20
+            );
+        }
         let canvas = Canvas {
             id: NEXT_CANVAS.fetch_add(1, Ordering::Relaxed),
             width,

@@ -19,7 +19,7 @@ Target: Samsung Galaxy Tab S10 Ultra (Dimensity 9300+, Immortalis-G720 MC12, 120
 |------|--------|-------|
 | High-end work batch (128 MB) | Done | Experimental; needs measurement |
 | Paced limit raised | Done | `/8` instead of `/16` on high-end |
-| Adaptive workload profiles (80/96/128 MB) | Partial | `HighEndProfile::experimental(A/B/C)` added; selection wiring + device measurement pending |
+| Adaptive workload profiles (80/96/128 MB) | Partial | `PROCRAFT_GPU_PROFILE=a|b|c` selects A/B/C (default C), chosen limits logged; device measurement pending |
 | S Pen prioritization | Not done | Existing predictive/unbuffered systems left intact |
 | 120 Hz stroke priority | Not done | Frame loop already refresh-aware |
 | Shader profiling on Immortalis | Not done | Requires device |
