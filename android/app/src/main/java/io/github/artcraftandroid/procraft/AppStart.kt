@@ -18,7 +18,17 @@ internal object AppStart {
      * driver that crashed the app sends this start to the next backend; one that drew is trusted until the app or
      * the system is updated) and how the last runs ended (so does one that crashed them while drawing).
      */
+    /** The GPU work profile picked in Settings (an index into [GPU_PROFILE_VALUES]), for high-end GPUs. */
+    const val GPU_PROFILE = "gpu_profile"
+    val GPU_PROFILE_VALUES = listOf("stock", "a", "b", "c")
+    val GPU_PROFILE_OPTIONS = listOf("Stock 64M/4M", "A 80M/5M", "B 96M/6M", "C 128M/8M")
+
     fun begin(context: Context) {
+        // the GPU work profile Settings picked, as the core reads it when the first canvas is made;
+        // a change there applies from the next start of the app
+        val profile = context.getSharedPreferences("interface", Context.MODE_PRIVATE)
+            .getInt(GPU_PROFILE, GPU_PROFILE_VALUES.lastIndex).coerceIn(GPU_PROFILE_VALUES.indices)
+        runCatching { android.system.Os.setenv("PROCRAFT_GPU_PROFILE", GPU_PROFILE_VALUES[profile], true) }
         val exports = File(context.cacheDir, "exports")
         Thread({ pruneExports(exports, System.currentTimeMillis()) }, "exports prune").start()
         setGpuRecordFolder(context.filesDir.path, installedBuild(context))

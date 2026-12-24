@@ -137,6 +137,9 @@ private val Groups: List<Pair<String, List<Setting>>> get() = listOf(
             tr("A tap lands where the finger first touched, even if it drifts before lifting."), false,
         ),
     ),
+    tr("Developer") to listOf(
+        Choice(AppStart.GPU_PROFILE, tr("GPU work profile (restart to apply)"), AppStart.GPU_PROFILE_OPTIONS, AppStart.GPU_PROFILE_VALUES.lastIndex),
+    ),
     tr("Display") to listOf(
         Toggle(
             CanvasViewModel.WIDE_COLOR, tr("Wide Color"),

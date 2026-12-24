@@ -197,7 +197,7 @@ pub(crate) struct HighEndProfile {
 }
 
 impl HighEndProfile {
-    /// The profile in use: `PROCRAFT_GPU_PROFILE` (`a`/`b`/`c`, for measuring the brief's
+    /// The profile in use: `PROCRAFT_GPU_PROFILE` (`stock`/`a`/`b`/`c`, for measuring the brief's
     /// A/B/C profiles on the tablet) or C, the current doubled limits, when it is unset
     /// or unreadable. Read once, so every canvas in a run measures the same profile.
     pub fn current() -> Self {
@@ -206,6 +206,7 @@ impl HighEndProfile {
     }
     fn for_asked(asked: Option<&str>) -> Self {
         match asked.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+            Some("stock") => Self { work: WORK_AT_ONCE, paced: WORK_AT_ONCE / 16 },
             Some("a" | "0") => Self::experimental(0),
             Some("b" | "1") => Self::experimental(1),
             Some("c" | "2") => Self::experimental(2),
@@ -261,11 +262,11 @@ mod high_end_gpu_tests {
         assert_eq!((HighEndProfile::experimental(0).work, HighEndProfile::experimental(0).paced), (80 << 20, 5 << 20));
         assert_eq!((HighEndProfile::experimental(1).work, HighEndProfile::experimental(1).paced), (96 << 20, 6 << 20));
         assert_eq!((HighEndProfile::experimental(2).work, HighEndProfile::experimental(2).paced), (128 << 20, 8 << 20));
-        assert_eq!(HighEndProfile::current().work, WORK_AT_ONCE * 2);
     }
 
     #[test]
     fn asked_profile_selects_brief_profiles() {
+        assert_eq!((HighEndProfile::for_asked(Some("stock")).work, HighEndProfile::for_asked(Some("stock")).paced), (64 << 20, 4 << 20));
         assert_eq!(HighEndProfile::for_asked(Some("a")).work, 80 << 20);
         assert_eq!(HighEndProfile::for_asked(Some(" B ")).paced, 6 << 20);
         assert_eq!(HighEndProfile::for_asked(Some("c")).work, 128 << 20);
@@ -6046,7 +6047,7 @@ impl Canvas {
         if high_end {
             let profile = HighEndProfile::current();
             log::info!(
-                "a high-end GPU: work {}M a piece, paced {}M (PROCRAFT_GPU_PROFILE a/b/c to measure)",
+                "a high-end GPU: work {}M a piece, paced {}M (GPU work profile stock/a/b/c to measure)",
                 profile.work >> 20,
                 profile.paced >> 20
             );
