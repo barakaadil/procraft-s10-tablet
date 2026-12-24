@@ -266,7 +266,8 @@ mod high_end_gpu_tests {
 
     #[test]
     fn asked_profile_selects_brief_profiles() {
-        assert_eq!((HighEndProfile::for_asked(Some("stock")).work, HighEndProfile::for_asked(Some("stock")).paced), (64 << 20, 4 << 20));
+        let stock = HighEndProfile::for_asked(Some("stock"));
+        assert_eq!((stock.work, stock.paced), (64 << 20, 4 << 20));
         assert_eq!(HighEndProfile::for_asked(Some("a")).work, 80 << 20);
         assert_eq!(HighEndProfile::for_asked(Some(" B ")).paced, 6 << 20);
         assert_eq!(HighEndProfile::for_asked(Some("c")).work, 128 << 20);
