@@ -10,7 +10,7 @@ import org.robolectric.annotation.Config
 
 /** Which way up a picture brought in stands: a camera's photo says how it is to be turned. */
 @RunWith(RobolectricTestRunner::class)
-@Config(application = Application::class)
+@Config(sdk = [35], application = Application::class)
 class UprightTest {
     /** A JPEG's beginning with [orientation] noted as a camera notes it. */
     private fun jpeg(orientation: Int): ByteArray {
