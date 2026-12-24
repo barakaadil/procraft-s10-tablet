@@ -500,7 +500,10 @@ mod system {
                 let keys = [name(AVVideoAverageBitRateKey)?, name(AVVideoMaxKeyFrameIntervalKey)?];
                 let values: [&AnyObject; 2] = [rate.as_ref(), every.as_ref()];
                 let given = if key_every.is_some() { 2 } else { 1 };
-                let compression = NSDictionary::<NSString, AnyObject>::from_slices(&keys[..given], &values[..given]);
+                let compression = NSDictionary::<NSString, AnyObject>::from_slices(
+                    keys.get(..given).unwrap_or(&[]),
+                    values.get(..given).unwrap_or(&[]),
+                );
                 // HD video's colours (BT.709), as players take an untagged one
                 let colours = NSDictionary::from_slices(
                     &[name(AVVideoColorPrimariesKey)?, name(AVVideoTransferFunctionKey)?, name(AVVideoYCbCrMatrixKey)?],
