@@ -5582,6 +5582,13 @@ mod tests {
         for switch in ["interface", "colour"] {
             assert!(plugins.set_switch(format!("{LOOK}.{switch}"), true), "{switch}");
         }
+        // its code compiles aside and it comes on the hooks only once that lands, so wait for the
+        // colour it sets rather than assuming two frames are enough on a busy machine
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while page.prefs.plugins.accent_colour().is_none() {
+            assert!(std::time::Instant::now() < deadline, "interface-look never started");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         let palettes = procraft_core::Palettes::open(dir.join("palettes.json").to_string_lossy().into_owned());
         (page, palettes, dir)
     }
