@@ -190,6 +190,7 @@ fn high_end_paced_work() -> u64 {
 /// Performance profile for high-end GPUs (Immortalis-G720, Adreno 750+ on Vulkan).
 /// Current values are experimental; select based on measured pen latency on the target device.
 /// Upstream defaults remain for all other GPUs.
+#[allow(dead_code)] // wired for device A/B measurement; not yet selected at runtime
 pub(crate) struct HighEndProfile {
     pub work: u64,
     pub paced: u64,
