@@ -174,10 +174,11 @@ fn is_high_end_named(adapter_name: &str, vulkan: bool) -> bool {
     if vulkan && g720 && (name.contains("immortalis") || name.contains("mali")) {
         return true;
     }
-    // High-end Adreno only (explicit models; avoid matching Adreno 618 etc.)
+    // High-end Adreno only (explicit models as whole tokens, as for the G720 above, so
+    // Adreno 618 and a model number merely containing one of these, 7500, stay upstream)
     if vulkan && name.contains("adreno") {
         let high_end = ["750", "760", "830", "840"];
-        if high_end.iter().any(|m| name.contains(m)) {
+        if name.split(|c: char| !c.is_ascii_alphanumeric()).any(|t| high_end.contains(&t)) {
             return true;
         }
     }
