@@ -503,6 +503,7 @@ pub struct ShareSaid {
 /// given at least 80 million of it a frame: some 760 ms, frame after frame, until its driver took the
 /// device (the app gone). A fast GPU's rate is seen from what it laid over a frame's while, and a
 /// frame lays several times that: it reaches what the GPU gets through in a few frames.
+#[cfg(test)]
 fn least_within(least: u64, rate: Option<f64>) -> u64 {
     least_within_budget(least, rate, PACED_MOST_MS)
 }
@@ -1701,6 +1702,7 @@ fn rate_looked_at(rate: Option<f64>, work: u64, ms: f64, done: bool) -> f64 {
 /// The most work of a kind of a stroke's stamps a render that shows the canvas lays, `queued`
 /// waiting, of which renders before left `held`: all that came since and half of what was left,
 /// `least` at least, and no more than the GPU gets through in [`PACED_MOST_MS`] at `rate`.
+#[cfg(test)]
 fn paced_most(rate: f64, queued: u64, held: u64, least: u64) -> u64 {
     paced_most_budget(rate, queued, held, least, PACED_MOST_MS)
 }
@@ -11478,10 +11480,7 @@ impl Canvas {
         }
         let within = |rate: Option<f64>, proven: u64, unseen: u64| match rate {
             Some(rate) if rate.is_finite() && rate >= 0.0 => {
-                ((rate * PIECE_MOST_MS.min(self.paced_budget_ms)) as u64)
-                    .max(PIECE_LEAST)
-                    .max(proven)
-                    .min(whole)
+                ((rate * PIECE_MOST_MS.min(self.paced_budget_ms)) as u64).max(PIECE_LEAST).max(proven).min(whole)
             }
             _ if shown => unseen.min(whole),
             _ => whole,
