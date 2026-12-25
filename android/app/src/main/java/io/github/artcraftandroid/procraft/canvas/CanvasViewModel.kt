@@ -3,6 +3,7 @@ package io.github.artcraftandroid.procraft.canvas
 import io.github.artcraftandroid.procraft.message
 import io.github.artcraftandroid.procraft.tr
 import io.github.artcraftandroid.procraft.AppLog
+import io.github.artcraftandroid.procraft.AppStart
 import io.github.artcraftandroid.procraft.ui.CanvasSpace
 import android.app.Application
 import android.graphics.Bitmap
@@ -3069,7 +3070,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
             .coerceAtMost(Int.MAX_VALUE.toUInt()).toInt()
 
     /** A new artwork of `width` × `height` pixels (the screen's size), in Display P3, opened on the canvas; of a plugin's [kind] (`<id>.<key>`), its plugin keeping it. */
-    fun newArtwork(width: Int, height: Int, kind: String? = null) {
+    fun newArtwork(width: Int, height: Int, kind: String? = null, then: ((CanvasSession) -> Unit)? = null) {
         if (opening || session != null) return
         opening = true
         viewModelScope.launch {
@@ -3093,6 +3094,61 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
             }
             start(s, store.newFolder(galleryDir))
             startedNew()
+            then?.invoke(s)
+        }
+    }
+
+    /**
+     * The debug stress canvas (Settings, Developer): 6000×4000 with ten painted layers, ready to
+     * draw on, so a measuring run needs no setup but the brush. Each layer is filled with its own
+     * colour at 85% opacity, so compositing blends all ten. Saved in the gallery like any artwork;
+     * delete it there when done. Not a production feature.
+     */
+    fun newStressArtwork() {
+        if (opening) return
+        if (session != null) {
+            closeArtwork { newStressArtwork() }
+            return
+        }
+        val cap = layersFor(6000, 4000)
+        if (cap < 10) {
+            message = tr("This canvas holds at most {0} layers.", cap)
+            return
+        }
+        val profile = AppStart.GPU_PROFILE_VALUES[
+            interfacePrefs.getInt(AppStart.GPU_PROFILE, AppStart.GPU_PROFILE_VALUES.lastIndex)
+                .coerceIn(AppStart.GPU_PROFILE_VALUES.indices)
+        ]
+        AppLog.i(
+            TAG,
+            "STRESS TEST canvas 6000x4000 layers=10 " +
+                "pacing=${if (interfacePrefs.getBoolean(AppStart.PACING_EXP, false)) "on" else "off"} " +
+                "copies=${if (interfacePrefs.getBoolean(AppStart.DISPLAY_COPIES, false)) "on" else "off"} " +
+                "profile=$profile",
+        )
+        newArtwork(6000, 4000) { s ->
+            changeTimeLapseRecording(false)
+            viewModelScope.launch {
+                // filling needs the GPU canvas made, as start() waits for it
+                val made = { runCatching { s.canvasMade() }.getOrDefault(false) }
+                if (!awaitMade(CANVAS_POLL_MS, CANVAS_DRAWN_LIMIT_MS, { session === s }, made)) return@launch
+                val keep = colorRgb()
+                val colours = listOf(
+                    0x8E3B2F, 0xB5651D, 0xC9A227, 0x5B7C3A, 0x2F6F5E,
+                    0x2F5D8A, 0x3B3F8E, 0x6B3B8E, 0x8E3B6B, 0x4A4A52,
+                )
+                for ((i, colour) in colours.withIndex()) {
+                    if (session !== s) return@launch
+                    if (i > 0) addLayer()
+                    setRgb(colour)
+                    layers.firstOrNull { it.current }?.let { layer ->
+                        fillLayer(layer)
+                        setLayerOpacity(layer, 0.85f, true)
+                    }
+                }
+                setRgb(keep)
+                message = tr("Stress canvas ready: 6000×4000, 10 layers. Draw, then share the log.")
+            }
         }
     }
 

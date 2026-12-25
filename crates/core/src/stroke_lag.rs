@@ -513,6 +513,13 @@ impl Stroke {
             line.push_str(&format!("; pen to paint {}", self.delays.said()));
         }
         line.push_str(&self.lift_said(now, all));
+        // the absolute queue at the lift, beside the share in `lift_said`: for the stress tests,
+        // where how much work waited matters more than its share of a huge stroke
+        if let Some((_, lifted)) = self.lifted
+            && lifted.queued.0 > 0
+        {
+            line.push_str(&format!("; queued at lift {}/{} stamps", lifted.queued.0, lifted.queued.1));
+        }
         let frames = self.frames.count;
         if frames == 0 {
             line.push_str(&format!(
@@ -881,7 +888,7 @@ mod tests {
             format!(
                 "stroke with \"Wash\" (paint) 587 px: 4 samples in 0.23 s; pen to paint 220 ms median, 300 ms p95, 300 \
                  ms at most; lifted with 38% of its stamps still to be laid, all laid 300 ms after the lift, in 3 \
-                 frames; 2 frames, 100 ms median, 100 ms slowest; at most 0 samples waiting at once, 0.8 a frame; \
+                 frames; queued at lift 38/100 stamps; 2 frames, 100 ms median, 100 ms slowest; at most 0 samples waiting at once, 0.8 a frame; \
                  stamps made in 0.0 ms a frame on the processor, frames waiting 0.0 ms for the GPU{NO_ENDS}"
             )
         );

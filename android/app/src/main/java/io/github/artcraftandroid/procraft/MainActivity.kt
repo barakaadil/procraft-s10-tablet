@@ -140,6 +140,7 @@ class MainActivity : ComponentActivity() {
             importOpened(intent)
             // an artwork the phone interface had open as it switched here
             openHandedOver(intent)
+            stressAsked(intent)
         }
     }
 
@@ -154,6 +155,14 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         importOpened(intent)
         openHandedOver(intent)
+        stressAsked(intent)
+    }
+
+    /** The debug stress canvas Settings asked for, once. */
+    private fun stressAsked(intent: android.content.Intent?) {
+        if (intent?.getBooleanExtra(AppStart.STRESS_CANVAS, false) != true) return
+        intent.removeExtra(AppStart.STRESS_CANVAS)
+        vm.newStressArtwork()
     }
 
     /**

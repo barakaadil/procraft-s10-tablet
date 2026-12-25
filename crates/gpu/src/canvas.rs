@@ -168,8 +168,10 @@ fn is_high_end_gpu(info: &wgpu::AdapterInfo) -> bool {
 /// Pure classification, split out so regression tests need no GPU adapter.
 fn is_high_end_named(adapter_name: &str, vulkan: bool) -> bool {
     let name = adapter_name.to_ascii_lowercase();
-    // Immortalis-G720 / Mali-G720 (Galaxy Tab S10 Ultra, Dimensity 9300+)
-    if vulkan && (name.contains("immortalis") || (name.contains("mali") && name.contains("g720"))) {
+    // Immortalis-G720 / Mali-G720 (Galaxy Tab S10 Ultra, Dimensity 9300+): the G720 model as a
+    // whole token, so other Immortalis GPUs (G715, G925, ...) stay on the upstream limits
+    let g720 = name.split(|c: char| !c.is_ascii_alphanumeric()).any(|t| t == "g720");
+    if vulkan && g720 && (name.contains("immortalis") || name.contains("mali")) {
         return true;
     }
     // High-end Adreno only (explicit models; avoid matching Adreno 618 etc.)
@@ -224,6 +226,40 @@ impl HighEndProfile {
     }
 }
 
+/// A debug stress-test switch from the environment (`1` on, anything else off), read once so
+/// every canvas in a run measures the same setting. Set from Settings, Developer on Android
+/// (restart to apply), as `PROCRAFT_GPU_PROFILE` is.
+fn env_switch(slot: &'static std::sync::OnceLock<bool>, name: &str) -> bool {
+    *slot.get_or_init(|| std::env::var(name).is_ok_and(|v| v.trim() == "1"))
+}
+
+/// Whether display copies (the composite's mip copies, see `canvas/copies.rs`) are forced on
+/// for measuring, whatever GPU this is: `PROCRAFT_DISPLAY_COPIES=1`.
+fn display_copies_forced() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    env_switch(&ON, "PROCRAFT_DISPLAY_COPIES")
+}
+
+/// Whether the pacing experiment is on: `PROCRAFT_PACING_EXP=1`. While a stroke is open a
+/// render lays at most about a frame's worth of stamp work ([`PACING_EXP_MS`] of GPU time at
+/// the seen rate) instead of [`PACED_MOST_MS`]; once the pen lifts the usual share returns, so
+/// the queue drains as today and the final paint is the same work in the same order. Off (the
+/// default) is exactly the behaviour before this switch existed.
+fn pacing_exp() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    env_switch(&ON, "PROCRAFT_PACING_EXP")
+}
+
+/// The pacing experiment's open-stroke stamp-work budget, ms of GPU time at the seen rate:
+/// about half a 120 Hz frame, leaving the rest of the frame for composite and display.
+const PACING_EXP_MS: f64 = 6.0;
+
+/// The stamp-work budget (ms) for a render: the experiment's while a stroke is open, else the
+/// usual share (see [`pacing_exp`]).
+fn paced_budget_ms(stroke_open: bool) -> f64 {
+    if pacing_exp() && stroke_open { PACING_EXP_MS } else { PACED_MOST_MS }
+}
+
 #[cfg(test)]
 mod high_end_gpu_tests {
     use super::*;
@@ -252,7 +288,18 @@ mod high_end_gpu_tests {
 
     #[test]
     fn other_gpus_stay_upstream() {
-        for m in ["Mali-G52", "Mali-G710", "PowerVR Rogue GE8320", "Xclipse 940"] {
+        for m in [
+            "Mali-G52",
+            "Mali-G710",
+            "PowerVR Rogue GE8320",
+            "Xclipse 940",
+            "ARM Immortalis-G715",
+            "Mali-G715-Immortalis MC11",
+            "Immortalis-G925",
+            "Mali-G7200",
+            "Immortalis",
+            "Adreno 7500",
+        ] {
             assert!(!is_high_end_named(m, true), "{m}");
         }
     }
@@ -376,6 +423,10 @@ pub struct RenderNote {
     pub dry_rate: Option<f64>,
     pub left: bool,
     pub tips: u64,
+    /// The render's stamp-work budget, ms (see [`paced_budget_ms`]; 0 on a note made elsewhere),
+    /// and the work still held for the renders after it (in place, the rest).
+    pub budget_ms: f64,
+    pub held: (u64, u64),
 }
 
 impl std::fmt::Display for RenderNote {
@@ -402,6 +453,15 @@ impl std::fmt::Display for RenderNote {
         }
         if self.tips > 0 {
             write!(f, "; the tips given up to {}", amount(self.tips as f64))?;
+        }
+        if self.budget_ms > 0.0 {
+            write!(
+                f,
+                "; budget {:.0} ms, held {} in place and {}",
+                self.budget_ms,
+                amount(self.held.0 as f64),
+                amount(self.held.1 as f64)
+            )?;
         }
         let rate = |r: Option<f64>| r.map_or_else(|| "unseen".to_owned(), |r| format!("{} a ms", amount(r)));
         write!(f, "; the GPU seen at {} in place, {}", rate(self.in_place_rate), rate(self.dry_rate))
@@ -444,8 +504,14 @@ pub struct ShareSaid {
 /// device (the app gone). A fast GPU's rate is seen from what it laid over a frame's while, and a
 /// frame lays several times that: it reaches what the GPU gets through in a few frames.
 fn least_within(least: u64, rate: Option<f64>) -> u64 {
+    least_within_budget(least, rate, PACED_MOST_MS)
+}
+
+/// [`least_within`] within a budget of `budget_ms` of GPU time (the pacing experiment's
+/// smaller share while a stroke is open; see [`paced_budget_ms`]).
+fn least_within_budget(least: u64, rate: Option<f64>, budget_ms: f64) -> u64 {
     match rate {
-        Some(rate) if rate.is_finite() && rate >= 0.0 => least.min((rate * PACED_MOST_MS) as u64),
+        Some(rate) if rate.is_finite() && rate >= 0.0 => least.min((rate * budget_ms) as u64),
         _ => least,
     }
 }
@@ -1636,7 +1702,12 @@ fn rate_looked_at(rate: Option<f64>, work: u64, ms: f64, done: bool) -> f64 {
 /// waiting, of which renders before left `held`: all that came since and half of what was left,
 /// `least` at least, and no more than the GPU gets through in [`PACED_MOST_MS`] at `rate`.
 fn paced_most(rate: f64, queued: u64, held: u64, least: u64) -> u64 {
-    let most = ((rate * PACED_MOST_MS) as u64).max(least);
+    paced_most_budget(rate, queued, held, least, PACED_MOST_MS)
+}
+
+/// [`paced_most`] within a budget of `budget_ms` of GPU time (see [`least_within_budget`]).
+fn paced_most_budget(rate: f64, queued: u64, held: u64, least: u64, budget_ms: f64) -> u64 {
+    let most = ((rate * budget_ms) as u64).max(least);
     queued.saturating_sub(held).saturating_add(held / 2).clamp(least, most)
 }
 
@@ -5596,6 +5667,8 @@ pub struct Canvas {
     caps_set_rates: bool,
     /// Whether this render holds its least shares to the GPU's rate (see [`Canvas::least_share`]).
     caps_now: bool,
+    /// This render's stamp-work budget, ms (see [`paced_budget_ms`]): set as a render begins.
+    paced_budget_ms: f64,
     /// Whether the rate kept for each kind of a stroke's work is another brush's, no render of this
     /// one's having been seen done yet (see [`Canvas::unproven_most`]), and the brush (its style
     /// but for its colour) last begun, and how wide it was told to be.
@@ -6045,12 +6118,17 @@ impl Canvas {
         let stamp_capacity = STAMPS_MADE;
         let stamp_buffer = stamp_buffer(device, stamp_capacity);
         let high_end = is_high_end_gpu(&gpu.adapter.get_info());
-        if high_end {
+        let copies_on = Copies::wanted(gpu.is_gl(), gpu.is_weak()) || display_copies_forced();
+        {
             let profile = HighEndProfile::current();
             log::info!(
-                "a high-end GPU: work {}M a piece, paced {}M (GPU work profile stock/a/b/c to measure)",
-                profile.work >> 20,
-                profile.paced >> 20
+                "canvas: high-end {}; work {}M a piece, paced {}M (GPU work profile stock/a/b/c to measure); \
+                 display copies {}; pacing {}",
+                high_end,
+                if high_end { profile.work } else { WORK_AT_ONCE } >> 20,
+                profile.paced >> 20,
+                if copies_on { "on" } else { "off" },
+                if pacing_exp() { "exp 6 ms open / 150 ms after lift" } else { "150 ms" }
             );
         }
         let canvas = Canvas {
@@ -6281,6 +6359,7 @@ impl Canvas {
             as_on_gl: gpu.is_gl(),
             caps_set_rates: false,
             caps_now: false,
+            paced_budget_ms: PACED_MOST_MS,
             in_place_unproven: false,
             dry_unproven: false,
             rated_style: None,
@@ -6384,7 +6463,7 @@ impl Canvas {
             windows_glass: None,
             frost_stale: IRect::from_size(width, height),
             frosts: 0,
-            copies: Copies::new(Copies::wanted(gpu.is_gl(), gpu.is_weak())),
+            copies: Copies::new(copies_on),
             kept_view: kept_view::KeptView::new(),
             shapes,
             grains,
@@ -8811,8 +8890,10 @@ impl Canvas {
             Some(rate) if shown && self.in_place_paced => {
                 let set = self.in_place_rate_set.is_some();
                 let beside = if set { rate } else { self.in_place_seen.rate_beside(rate) };
-                let least = self.least_share(IN_PLACE_LEAST, Some(beside), set).max(self.kept_up_floor(true));
-                paced_most(rate, queued, self.in_place_held, least)
+                let least = self
+                    .least_share(IN_PLACE_LEAST, Some(beside), set)
+                    .max(self.floor_within_budget(self.kept_up_floor(true), beside));
+                paced_most_budget(rate, queued, self.in_place_held, least, self.paced_budget_ms)
             }
             _ => u64::MAX,
         }
@@ -8867,8 +8948,11 @@ impl Canvas {
             Some(rate) if shown && self.dry_paced => {
                 let set = self.dry_rate_set.is_some();
                 let beside = if set { rate } else { self.dry_seen.rate_beside(rate) };
-                let least = self.least_share(DRY_LEAST, Some(beside), set).max(self.dry_floor());
-                let most = |queued: u64, held: u64| paced_most(rate, queued, held, least);
+                let budget = self.paced_budget_ms;
+                let least = self
+                    .least_share(DRY_LEAST, Some(beside), set)
+                    .max(self.floor_within_budget(self.dry_floor(), beside));
+                let most = |queued: u64, held: u64| paced_most_budget(rate, queued, held, least, budget);
                 self.dry_said = ShareSaid { beside, least, most: most(queued, self.dry_held), ..said };
                 (most(queued, self.dry_held), most(u64::MAX, 0))
             }
@@ -11248,6 +11332,8 @@ impl Canvas {
                 dry_rate: self.dry_rate_set.or(self.dry_rate),
                 left: self.relaying || self.catching_up,
                 tips: self.tip_work,
+                budget_ms: self.paced_budget_ms,
+                held: (self.in_place_held, self.dry_held),
             };
         }
     }
@@ -11318,6 +11404,13 @@ impl Canvas {
     /// What a render lays of a kind of a stroke's work (`in_place`: paint laid in place, else the
     /// rest) whatever the last sighting's rate says: what the GPU was seen to keep up with (see
     /// [`kept_up_after`]). None by a rate a test set (such tests lay by that rate alone).
+    /// A proven floor held to this render's budget while the pacing experiment is on (work
+    /// proven within [`PACED_MOST_MS`] would otherwise exceed the experiment's share many
+    /// times over); as it is otherwise. `rate` is the rate the floor is reckoned at.
+    fn floor_within_budget(&self, floor: u64, rate: f64) -> u64 {
+        if pacing_exp() { floor.min((rate * self.paced_budget_ms) as u64) } else { floor }
+    }
+
     fn kept_up_floor(&self, in_place: bool) -> u64 {
         let (set, kept) = if in_place {
             (self.in_place_rate_set.is_some(), self.kept_up.0)
@@ -11385,7 +11478,10 @@ impl Canvas {
         }
         let within = |rate: Option<f64>, proven: u64, unseen: u64| match rate {
             Some(rate) if rate.is_finite() && rate >= 0.0 => {
-                ((rate * PIECE_MOST_MS) as u64).max(PIECE_LEAST).max(proven).min(whole)
+                ((rate * PIECE_MOST_MS.min(self.paced_budget_ms)) as u64)
+                    .max(PIECE_LEAST)
+                    .max(proven)
+                    .min(whole)
             }
             _ if shown => unseen.min(whole),
             _ => whole,
@@ -11397,7 +11493,7 @@ impl Canvas {
         // render's own while, twice the work for a share longer at most, half as much)
         let kept = if self.pieces_proven { self.kept_up_floor(false) } else { 0 };
         let beside = if self.pieces_proven && self.dry_floor() > 0 { self.kept_beside / 2 } else { 0 };
-        let proven = (kept.max(beside) as f64 * PIECE_MOST_MS / PACED_MOST_MS) as u64;
+        let proven = (kept.max(beside) as f64 * PIECE_MOST_MS.min(self.paced_budget_ms) / PACED_MOST_MS) as u64;
         (
             within(self.in_place_rate_set.or(in_place), 0, PACED_WORK),
             within(self.dry_rate_set.or(dry), proven, DRY_LEAST),
@@ -11413,7 +11509,11 @@ impl Canvas {
     /// test set (the least share is what such tests lay a render), unless the test paces as on
     /// OpenGL.
     fn least_share(&self, least: u64, rate: Option<f64>, set: bool) -> u64 {
-        if self.caps_now && (!set || self.caps_set_rates) { least_within(least, rate) } else { least }
+        if (self.caps_now || pacing_exp()) && (!set || self.caps_set_rates) {
+            least_within_budget(least, rate, self.paced_budget_ms)
+        } else {
+            least
+        }
     }
 
     /// [`Canvas::render`] once: whether work it held back is to be laid by a render after it at
@@ -11485,6 +11585,7 @@ impl Canvas {
         // carried from lot to lot rounds each piece's sums: cut only as it always is)
         let (queued_in_place, queued_dry) = paced_work(&ops, self.full(), self.second_share);
         self.caps_now = !self.drawn_replaced;
+        self.paced_budget_ms = paced_budget_ms(self.active.is_some());
         // (a frame that waited for the GPU finds the render before it done as it begins: the GPU
         // was at that one all the while)
         let gpu_was_busy = self.waited_for_gpu;
@@ -11761,8 +11862,9 @@ impl Canvas {
                 // while its paint laid in place took the render)
                 let least = self.least_share(IN_PLACE_LEAST, in_place_beside, self.in_place_rate_set.is_some());
                 let past_both = spent_ms > 0.0
-                    && spent_ms + ms > PACED_MOST_MS
-                    && in_place_laid.saturating_add(work) > least.max(self.kept_up_floor(true))
+                    && spent_ms + ms > self.paced_budget_ms
+                    && in_place_laid.saturating_add(work)
+                        > least.max(self.floor_within_budget(self.kept_up_floor(true), in_place_beside.unwrap_or(0.0)))
                     && (in_place_laid > 0 || least == IN_PLACE_LEAST);
                 if past_own || past_both {
                     let rest = put_back(std::iter::once(op).chain(ops.by_ref()));
@@ -11779,8 +11881,9 @@ impl Canvas {
                 let past_own = dry_laid > 0 && dry_laid.saturating_add(work) > dry_within(dry_reached);
                 let least = self.least_share(DRY_LEAST, dry_beside, self.dry_rate_set.is_some());
                 let past_both = spent_ms > 0.0
-                    && spent_ms + ms > PACED_MOST_MS
-                    && dry_laid.saturating_add(work) > least.max(self.dry_floor())
+                    && spent_ms + ms > self.paced_budget_ms
+                    && dry_laid.saturating_add(work)
+                        > least.max(self.floor_within_budget(self.dry_floor(), dry_beside.unwrap_or(0.0)))
                     && (dry_laid > 0 || least == DRY_LEAST);
                 if past_own || past_both {
                     let rest = put_back(std::iter::once(op).chain(ops.by_ref()));
@@ -23812,6 +23915,19 @@ mod tests {
         assert_eq!(paced_most(0.0, 1 << 30, 0, gl(0.0)), 0, "the first piece is laid all the same");
         assert_eq!(gl(1e6), least, "a fast GPU's least share as it is");
         assert_eq!(super::least_within(least, None), least, "not seen yet");
+    }
+
+    /// The pacing experiment's budget binds below the usual share and below the least share:
+    /// at 100k a ms, 6 ms allows 600k of work however much waits, and the least share is held
+    /// to the same 600k; after the lift (the usual budget) both are as they were.
+    #[test]
+    fn the_pacing_experiment_budget_binds() {
+        use super::{PACING_EXP_MS, least_within_budget, paced_most_budget};
+        let rate = 100_000.0;
+        let least = least_within_budget(64 << 20, Some(rate), PACING_EXP_MS);
+        assert_eq!(least, 600_000);
+        assert_eq!(paced_most_budget(rate, 1 << 40, 0, least, PACING_EXP_MS), 600_000);
+        assert_eq!(paced_most_budget(rate, 1 << 40, 0, least, super::PACED_MOST_MS), 15_000_000);
     }
 
     /// A render's work seen done gives the GPU's rate; still being done (on OpenGL), the rate kept

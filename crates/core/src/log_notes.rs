@@ -1193,6 +1193,8 @@ mod tests {
             dry_rate: None,
             left: true,
             tips: 0,
+            budget_ms: 0.0,
+            held: (0, 0),
         };
         assert_eq!(
             slow_note("brush x", 197, true, Some(&laid), Some(812)),

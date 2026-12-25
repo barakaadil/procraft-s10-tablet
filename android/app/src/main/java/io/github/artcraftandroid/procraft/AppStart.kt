@@ -23,12 +23,24 @@ internal object AppStart {
     val GPU_PROFILE_VALUES = listOf("stock", "a", "b", "c")
     val GPU_PROFILE_OPTIONS = listOf("Stock 64M/4M", "A 80M/5M", "B 96M/6M", "C 128M/8M")
 
+    /** Debug stress-test switches picked in Settings, Developer (restart to apply). */
+    const val DISPLAY_COPIES = "debug_display_copies"
+    const val PACING_EXP = "debug_pacing_exp"
+
+    /** The intent extra asking MainActivity to create the debug stress canvas once. */
+    const val STRESS_CANVAS = "io.github.artcraftandroid.procraft.STRESS_CANVAS"
+
     fun begin(context: Context) {
         // the GPU work profile Settings picked, as the core reads it when the first canvas is made;
         // a change there applies from the next start of the app
-        val profile = context.getSharedPreferences("interface", Context.MODE_PRIVATE)
-            .getInt(GPU_PROFILE, GPU_PROFILE_VALUES.lastIndex).coerceIn(GPU_PROFILE_VALUES.indices)
+        val prefs = context.getSharedPreferences("interface", Context.MODE_PRIVATE)
+        val profile = prefs.getInt(GPU_PROFILE, GPU_PROFILE_VALUES.lastIndex).coerceIn(GPU_PROFILE_VALUES.indices)
         runCatching { android.system.Os.setenv("PROCRAFT_GPU_PROFILE", GPU_PROFILE_VALUES[profile], true) }
+        // the debug stress-test switches, as the core reads them when the first canvas is made
+        runCatching {
+            android.system.Os.setenv("PROCRAFT_DISPLAY_COPIES", if (prefs.getBoolean(DISPLAY_COPIES, false)) "1" else "0", true)
+            android.system.Os.setenv("PROCRAFT_PACING_EXP", if (prefs.getBoolean(PACING_EXP, false)) "1" else "0", true)
+        }
         val exports = File(context.cacheDir, "exports")
         Thread({ pruneExports(exports, System.currentTimeMillis()) }, "exports prune").start()
         setGpuRecordFolder(context.filesDir.path, installedBuild(context))

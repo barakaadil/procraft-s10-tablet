@@ -108,6 +108,9 @@ private class Choice(val key: String, val label: String, val options: List<Strin
 /** The app's language: System, or one picked for the app alone ([AppLanguage]). */
 private object Language : Setting()
 
+/** The debug stress canvas: creates it in the main interface, ready to draw on. */
+private object StressCanvas : Setting()
+
 /** The groups of rows, each with its heading (none for "") */
 private val Groups: List<Pair<String, List<Setting>>> get() = listOf(
     // the app's language first, as a system's own page for an app puts it
@@ -139,6 +142,15 @@ private val Groups: List<Pair<String, List<Setting>>> get() = listOf(
     ),
     tr("Developer") to listOf(
         Choice(AppStart.GPU_PROFILE, tr("GPU work profile (restart to apply)"), AppStart.GPU_PROFILE_OPTIONS, AppStart.GPU_PROFILE_VALUES.lastIndex),
+        Toggle(
+            AppStart.DISPLAY_COPIES, tr("Display copies (debug, restart to apply)"),
+            tr("Forces the composite's mip copies on, for measuring zoomed-out drawing."), false,
+        ),
+        Toggle(
+            AppStart.PACING_EXP, tr("Pacing experiment (debug, restart to apply)"),
+            tr("While drawing, a frame lays about 6 ms of stamp work; after the lift the usual share drains the queue."), false,
+        ),
+        StressCanvas,
     ),
     tr("Display") to listOf(
         Toggle(
@@ -169,6 +181,7 @@ private fun SettingsScreen(prefs: android.content.SharedPreferences, onDone: () 
                             is Amount -> AmountRow(prefs, s)
                             is Choice -> ChoiceRow(prefs, s)
                             Language -> LanguageRow()
+                            StressCanvas -> StressRow()
                         }
                     }
                 }
@@ -195,6 +208,30 @@ private fun SettingsScreen(prefs: android.content.SharedPreferences, onDone: () 
                 }
             }
         }
+    }
+}
+
+/** The debug stress canvas row: hands the ask to the main interface and closes Settings. */
+@Composable
+private fun StressRow() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    Row(
+        Modifier.fillMaxWidth().clickable {
+            context.startActivity(
+                android.content.Intent(context, MainActivity::class.java).apply {
+                    addFlags(android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    putExtra(AppStart.STRESS_CANVAS, true)
+                },
+            )
+            (context as? android.app.Activity)?.finish()
+        }.padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(tr("Create stress canvas 6000×4000 · 10 layers (debug)"), color = Blue, fontSize = 17.sp)
+            Text(tr("Ten painted layers, ready to draw on. Saved in the gallery like any artwork."), color = Dim, fontSize = 13.sp)
+        }
+        Text("›", color = Dim, fontSize = 20.sp)
     }
 }
 
